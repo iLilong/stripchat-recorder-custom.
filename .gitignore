@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# Runtime state: recordings, app configuration, and logs remain local.
+data/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

@@ -4,7 +4,8 @@ services:
     container_name: stripchat-recorder
     restart: unless-stopped
     environment:
-      - TZ=Asia/Shanghai
+      # Keep recorder timestamps and daily-merger boundaries in the same zone.
+      - TZ=${TZ:-Asia/Kolkata}
       # - LANGUAGE=en-US  # Set to en-US or zh-CN to override interface language
       # - PORT=3030        # Set to override the server port (default: 3030)
     ports:
@@ -14,3 +15,20 @@ services:
       - ./data/recordings:/app/stripchat-recorder/recordings
       - ./data/modules:/app/stripchat-recorder/modules
       - ./data/config:/app/stripchat-recorder/config
+
+  daily-merge:
+    build:
+      context: ./daily-merge
+    restart: unless-stopped
+    environment:
+      # Use the same local day boundary as the recorder.
+      - TZ=${TZ:-Asia/Kolkata}
+      # Runs after midnight. Change to HH:MM if preferred.
+      - DAILY_MERGE_TIME=${DAILY_MERGE_TIME:-00:30}
+      # Rechecks a few prior days so recordings that finish late are included.
+      - DAILY_MERGE_LOOKBACK_DAYS=${DAILY_MERGE_LOOKBACK_DAYS:-3}
+      # Used only if stream-copy cannot safely concatenate the input files.
+      - DAILY_MERGE_CRF=${DAILY_MERGE_CRF:-20}
+    volumes:
+      - ./data/recordings:/recordings
+      - ./data/daily-merge-logs:/var/log/daily-merge

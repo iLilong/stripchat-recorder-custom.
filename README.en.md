@@ -46,7 +46,7 @@ services:
     container_name: stripchat-recorder
     restart: unless-stopped
     environment:
-      - TZ=Asia/Shanghai
+      - TZ=Asia/Kolkata
       # - LANGUAGE=en-US  # Set interface language: zh-CN (default) or en-US
       # - PORT=3030        # Set server port (default: 3030)
     ports:
@@ -65,6 +65,32 @@ docker compose up -d
 Then open `http://localhost:3030` in your browser.
 
 The Docker image runs in Server mode by default (port 3030). Configuration is written to the mounted `config/settings.json`.
+
+### Daily videos per model
+
+The included `daily-merge` service combines each model's completed recordings
+into one MP4 per calendar day. It runs at `00:30` in `TZ` by default and writes
+the result without deleting the source videos:
+
+```
+data/recordings/<model>/daily/YYYYMMDD.mp4
+```
+
+It rechecks the previous three days by default, which includes recordings that
+started before midnight but only finished afterwards. To change the schedule or
+lookback period, create a `.env` file beside `docker-compose.yml`:
+
+```dotenv
+TZ=Asia/Kolkata
+DAILY_MERGE_TIME=01:00
+DAILY_MERGE_LOOKBACK_DAYS=3
+DAILY_MERGE_CRF=20
+```
+
+The merger first uses lossless stream-copying. If a day's recordings have
+incompatible codecs or stream layouts, it automatically falls back to
+re-encoding a playable MP4. Logs are available in
+`data/daily-merge-logs/daily-merge.log`.
 
 ### Key Settings
 
@@ -111,7 +137,7 @@ The relay starts automatically on first access and supports multiple simultaneou
 docker run -d \
   --name stripchat-recorder \
   --restart unless-stopped \
-  -e TZ=Asia/Shanghai \
+  -e TZ=Asia/Kolkata \
   -e LANGUAGE=en-US \
   -e PORT=3030 \
   -p 3030:3030 \
