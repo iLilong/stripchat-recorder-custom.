@@ -4047,7 +4047,7 @@ dependencies = [
 
 [[package]]
 name = "stripchat-recorder"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-stream",
  "axum",
@@ -4068,6 +4068,7 @@ dependencies = [
  "sha2 0.11.0",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tower-http",
  "tracing",
  "tracing-subscriber",
@@ -4075,7 +4076,7 @@ dependencies = [
 
 [[package]]
 name = "stripchat-recorder-desktop"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "parking_lot",

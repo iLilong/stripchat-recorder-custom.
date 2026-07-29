@@ -13,11 +13,11 @@ use crate::recording::recorder::RecorderManager;
 use crate::relay::handler::{RelayState, relay_sessions, stop_relay_handler, stream_handler};
 use crate::relay::state::RelayManager;
 use crate::streaming::monitor::StatusMonitor;
-use axum::extract::Query;
 use axum::{
     Json, Router,
-    extract::{Path, State as AxumState},
-    http::{StatusCode, Uri, header},
+    body::Body,
+    extract::{Path, Query, State as AxumState},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{
         IntoResponse, Response,
         sse::{self, Sse},
@@ -27,8 +27,11 @@ use axum::{
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use std::convert::Infallible;
+use std::io::SeekFrom;
 use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::broadcast;
+use tokio_util::io::ReaderStream;
 use tower_http::cors::{Any, CorsLayer};
 
 /// Embedded frontend static assets (compiled from ../build_tmp/frontend/dist/ into the binary).
@@ -703,7 +706,8 @@ struct FileQuery {
 async fn serve_output_file(
     AxumState(s): AxumState<ServerState>,
     Query(q): Query<FileQuery>,
-) -> impl IntoResponse {
+    headers: HeaderMap,
+) -> Response {
     let settings = s.app_state.get_settings();
     let output_dir = std::path::Path::new(&settings.output_dir);
     let requested = std::path::Path::new(&q.path);
@@ -720,23 +724,88 @@ async fn serve_output_file(
         return (StatusCode::FORBIDDEN, "access denied").into_response();
     }
 
-    let data = match std::fs::read(&canonical_requested) {
-        Ok(d) => d,
+    let metadata = match tokio::fs::metadata(&canonical_requested).await {
+        Ok(metadata) if metadata.is_file() && metadata.len() > 0 => metadata,
+        Ok(_) => return (StatusCode::NOT_FOUND, "file not found").into_response(),
         Err(_) => return (StatusCode::NOT_FOUND, "file not found").into_response(),
     };
+    let total_size = metadata.len();
 
-    let ext = canonical_requested
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
-    let mime = match ext {
-        "webp" => "image/webp",
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        _ => "application/octet-stream",
+    let range = match parse_byte_range(headers.get(header::RANGE), total_size) {
+        Ok(range) => range,
+        Err(()) => {
+            return (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{total_size}"))],
+                "range not satisfiable",
+            )
+                .into_response();
+        }
+    };
+    let (start, end, status) = match range {
+        Some((start, end)) => (start, end, StatusCode::PARTIAL_CONTENT),
+        None => (0, total_size - 1, StatusCode::OK),
+    };
+    let content_length = end - start + 1;
+
+    let mut file = match tokio::fs::File::open(&canonical_requested).await {
+        Ok(file) => file,
+        Err(_) => return (StatusCode::NOT_FOUND, "file not found").into_response(),
+    };
+    if file.seek(SeekFrom::Start(start)).await.is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "file seek error").into_response();
+    }
+
+    let mime = mime_guess::from_path(&canonical_requested)
+        .first_or_octet_stream()
+        .to_string();
+    let stream = ReaderStream::new(file.take(content_length));
+    let mut response = Response::new(Body::from_stream(stream));
+    *response.status_mut() = status;
+    let response_headers = response.headers_mut();
+    response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")));
+    response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    response_headers.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&content_length.to_string()).unwrap_or_else(|_| HeaderValue::from_static("0")));
+    if status == StatusCode::PARTIAL_CONTENT {
+        let content_range = format!("bytes {start}-{end}/{total_size}");
+        if let Ok(value) = HeaderValue::from_str(&content_range) {
+            response_headers.insert(header::CONTENT_RANGE, value);
+        }
+    }
+    response
+}
+
+/// Parse one HTTP byte range. Video elements use this to start quickly and seek
+/// without loading the entire recording into server memory.
+fn parse_byte_range(range: Option<&HeaderValue>, total_size: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(range) = range else {
+        return Ok(None);
+    };
+    let range = range.to_str().map_err(|_| ())?;
+    let range = range.strip_prefix("bytes=").ok_or(())?;
+    let range = range.split(',').next().ok_or(())?;
+    let (start, end) = range.split_once('-').ok_or(())?;
+
+    let (start, end) = if start.is_empty() {
+        let suffix_length: u64 = end.parse().map_err(|_| ())?;
+        if suffix_length == 0 {
+            return Err(());
+        }
+        (total_size.saturating_sub(suffix_length), total_size - 1)
+    } else {
+        let start: u64 = start.parse().map_err(|_| ())?;
+        let end = if end.is_empty() {
+            total_size - 1
+        } else {
+            end.parse::<u64>().map_err(|_| ())?.min(total_size - 1)
+        };
+        (start, end)
     };
 
-    ([(header::CONTENT_TYPE, mime)], data).into_response()
+    if start >= total_size || start > end {
+        return Err(());
+    }
+    Ok(Some((start, end)))
 }
 
 async fn get_module_outputs(
@@ -953,4 +1022,34 @@ pub async fn run_server(port: u16) {
     println!("Server mode: listening on http://{}", addr);
     println!("API docs: GET /api/events → SSE stream");
     axum::serve(listener, app).await.expect("server error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_byte_range;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn parses_standard_and_suffix_video_ranges() {
+        assert_eq!(
+            parse_byte_range(Some(&HeaderValue::from_static("bytes=100-199")), 1_000),
+            Ok(Some((100, 199)))
+        );
+        assert_eq!(
+            parse_byte_range(Some(&HeaderValue::from_static("bytes=-100")), 1_000),
+            Ok(Some((900, 999)))
+        );
+        assert_eq!(
+            parse_byte_range(Some(&HeaderValue::from_static("bytes=900-")), 1_000),
+            Ok(Some((900, 999)))
+        );
+    }
+
+    #[test]
+    fn rejects_ranges_outside_the_file() {
+        assert_eq!(
+            parse_byte_range(Some(&HeaderValue::from_static("bytes=1000-")), 1_000),
+            Err(())
+        );
+    }
 }

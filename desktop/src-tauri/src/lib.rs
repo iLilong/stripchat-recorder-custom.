@@ -19,6 +19,7 @@ use stripchat_recorder_lib::{
     config::settings::{AppState, schedule_config_checks, schedule_mouflon_sync},
     core::emitter::{EmitterExt, Emitter},
     recording::{
+        daily_merge::schedule_daily_merges,
         meta::{schedule_meta_cleanup, schedule_meta_version_check},
         recorder::RecorderManager,
     },
@@ -250,6 +251,13 @@ async fn setup_app(app_handle: tauri::AppHandle) {
 
     // 文件系统监控（在独立线程中运行，不需要 Tokio）
     // File system watchers (run in dedicated threads, no Tokio needed)
+    // Keep the desktop installer self-contained: it creates daily videos
+    // without relying on the Docker-only daily-merge companion service.
+    {
+        let app_state_for_daily_merge = Arc::clone(&app_state);
+        tokio::spawn(async move { schedule_daily_merges(app_state_for_daily_merge).await });
+    }
+
     start_recordings_dir_watcher(Arc::clone(&app_state), Arc::clone(&emitter));
     start_modules_dir_watcher(Arc::clone(&emitter));
     stripchat_recorder_lib::watcher::fs_watch::start_locale_dir_watcher(Arc::clone(&emitter));

@@ -172,10 +172,11 @@
 
 	/**
 	 * 用系统默认程序打开录制文件。
-	 * Open a recording file with the system default application.
+	 * Open a completed recording in the browser's built-in video player.
 	 */
-	async function openFile(path: string) {
-		await call("open_recording", { path });
+	function openFile(path: string) {
+		const videoUrl = `/api/files?path=${encodeURIComponent(path)}`;
+		window.open(videoUrl, "_blank", "noopener");
 	}
 
 	/**

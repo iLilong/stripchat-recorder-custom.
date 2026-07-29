@@ -69,8 +69,9 @@ The Docker image runs in Server mode by default (port 3030). Configuration is wr
 ### Daily videos per model
 
 The included `daily-merge` service combines each model's completed recordings
-into one MP4 per calendar day. It runs at `00:30` in `TZ` by default and writes
-the result without deleting the source videos:
+into one MP4 per calendar day. The Windows desktop app also runs the same merge
+logic every 30 minutes while it is open. Both keep the source videos and write
+the result to:
 
 ```
 data/recordings/<model>/daily/YYYYMMDD.mp4
@@ -91,6 +92,9 @@ The merger first uses lossless stream-copying. If a day's recordings have
 incompatible codecs or stream layouts, it automatically falls back to
 re-encoding a playable MP4. Logs are available in
 `data/daily-merge-logs/daily-merge.log`.
+
+> The desktop app cannot merge recordings while Windows is asleep, signed out,
+> or powered off. Use the Docker deployment on an always-on server for that.
 
 ### Key Settings
 
